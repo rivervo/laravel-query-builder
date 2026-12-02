@@ -4,6 +4,10 @@ All notable changes to this package are documented here. The format follows [Kee
 
 ## Unreleased
 
+## 0.2.1 — 2026-12-02
+
+- Fixed: `QueryBuilder::for_query`, `QueryBuilder::for_table` and `QueryBuilderRequest::from_request` ignored the query string, so on a real `GET /posts?filter[name]=x&sort=-id` nothing was filtered, sorted or included, and parameters that aren't allowed weren't rejected with a `400`. They now read the query string with the body input on top, as PHP's `$request->input()` does.
+
 ## 0.2.0 — 2026-12-02
 
 - `AllowedFilter::belongs_to`, `AllowedFilter::trashed`, and filter groups (`group_or`, `group_and`).

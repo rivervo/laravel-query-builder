@@ -14,15 +14,21 @@ pub struct QueryBuilderRequest {
 }
 
 impl QueryBuilderRequest {
-    /// Reads the input of `request` (its query string, and its JSON or form body when a
-    /// middleware or the handler has read it), after input middleware such as `TrimStrings` and
-    /// `ConvertEmptyStringsToNull`, as PHP's `$request->input()` does.
+    /// Reads the input of `request` as PHP's `$request->input()` does: its query string, such as
+    /// `?filter[name]=john&sort=-id`, with its JSON or form body on top when a middleware or the
+    /// handler has read it. A body parameter replaces a query parameter of the same name.
+    ///
+    /// The body input is read after input middleware such as `TrimStrings` and
+    /// `ConvertEmptyStringsToNull`; the query string is read as the client sent it.
     ///
     /// # Errors
     ///
-    /// Fails like [`Request::parse`] when the input can't be read.
+    /// Fails like [`Request::parse`] when the body's input can't be read.
     pub fn from_request(request: &Request) -> laravel::Result<Self> {
-        let input = request.parse::<Map<String, Value>>()?;
+        let mut input = request.uri().query().map(parse_query).unwrap_or_default();
+        for (key, value) in request.parse::<Map<String, Value>>()? {
+            input.insert(key, value);
+        }
 
         Ok(Self::new(input))
     }
@@ -189,6 +195,88 @@ impl QueryBuilderRequest {
     }
 }
 
+/// The deepest bracket nesting a query parameter may have, as in Laravel Rust's form parsing.
+const MAX_NESTING: usize = 64;
+
+/// Parses a query string with PHP's bracket syntax into nested input, as Laravel Rust parses a
+/// form: `filter[name]=john&sort=-id` becomes `{"filter": {"name": "john"}, "sort": "-id"}`, and
+/// empty brackets (`include[]=posts`) append to a list. A later parameter replaces an earlier
+/// one of the same name.
+pub(crate) fn parse_query(query: &str) -> Map<String, Value> {
+    let mut input = Value::Object(Map::new());
+
+    for (key, value) in form_urlencoded::parse(query.as_bytes()) {
+        let Some(segments) = key_segments(&key) else { continue };
+        let mut segments = segments.into_iter();
+        let Some(first) = segments.next().filter(|first| !first.is_empty()) else {
+            continue;
+        };
+        insert(&mut input, first, segments, value.into_owned());
+    }
+
+    match input {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    }
+}
+
+/// `a[b][]` as `["a", "b", ""]`, or `None` when the key nests too deeply.
+fn key_segments(key: &str) -> Option<Vec<String>> {
+    let Some(bracket) = key.find('[') else {
+        return Some(vec![key.to_owned()]);
+    };
+
+    let mut segments = vec![key[..bracket].to_owned()];
+    let mut rest = &key[bracket..];
+
+    while let Some(stripped) = rest.strip_prefix('[') {
+        let Some(end) = stripped.find(']') else { break };
+        if segments.len() > MAX_NESTING {
+            return None;
+        }
+        segments.push(stripped[..end].to_owned());
+        rest = &stripped[end + 1..];
+    }
+
+    Some(segments)
+}
+
+fn insert(target: &mut Value, segment: String, mut rest: impl Iterator<Item = String>, value: String) {
+    let next = rest.next();
+
+    if segment.is_empty() {
+        if !target.is_array() {
+            *target = Value::Array(Vec::new());
+        }
+        let Value::Array(items) = target else { return };
+
+        match next {
+            None => items.push(Value::String(value)),
+            Some(next) => {
+                let mut item = Value::Object(Map::new());
+                insert(&mut item, next, rest, value);
+                items.push(item);
+            }
+        }
+        return;
+    }
+
+    if !target.is_object() {
+        *target = Value::Object(Map::new());
+    }
+    let Value::Object(map) = target else { return };
+
+    match next {
+        None => {
+            map.insert(segment, Value::String(value));
+        }
+        Some(next) => {
+            let child = map.entry(segment).or_insert(Value::Null);
+            insert(child, next, rest, value);
+        }
+    }
+}
+
 /// PHP's `getFilterValue`.
 fn filter_value(value: &Value) -> Value {
     if empty(value) {
@@ -238,4 +326,37 @@ pub(crate) fn scalar_string(value: &Value) -> Option<String> {
 /// PHP's `is_numeric` for an array key.
 fn is_numeric(key: &str) -> bool {
     !key.is_empty() && key.trim().parse::<f64>().is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::parse_query;
+
+    #[test]
+    fn query_strings_nest_like_php() {
+        let input =
+            parse_query("filter[name]=john%20doe&filter[ids][]=1&filter[ids][]=2&sort=-id&include=posts,roles&a&=x");
+
+        assert_eq!(
+            serde_json::Value::Object(input),
+            json!({
+                "filter": { "name": "john doe", "ids": ["1", "2"] },
+                "sort": "-id",
+                "include": "posts,roles",
+                "a": "",
+            })
+        );
+    }
+
+    #[test]
+    fn later_parameters_replace_earlier_ones() {
+        let input = parse_query("sort=name&sort=-id&filter=x&filter[name]=y");
+
+        assert_eq!(
+            serde_json::Value::Object(input),
+            json!({ "sort": "-id", "filter": { "name": "y" } })
+        );
+    }
 }

@@ -1600,8 +1600,9 @@ dependencies = [
 
 [[package]]
 name = "laravel-query-builder"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
+ "form_urlencoded",
  "laravel-rust",
  "serde",
  "serde_json",
