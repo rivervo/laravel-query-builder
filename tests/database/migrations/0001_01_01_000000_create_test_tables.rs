@@ -9,6 +9,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.string("full_name").nullable();
             table.double("salary").nullable();
             table.boolean("is_visible").default(true);
+            table.soft_deletes();
         })
         .await?;
 

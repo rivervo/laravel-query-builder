@@ -32,6 +32,7 @@ where
 pub struct AllowedInclude<M> {
     name: String,
     include: Arc<dyn Include<M>>,
+    table: Option<String>,
 }
 
 impl<M> Clone for AllowedInclude<M> {
@@ -39,6 +40,7 @@ impl<M> Clone for AllowedInclude<M> {
         Self {
             name: self.name.clone(),
             include: Arc::clone(&self.include),
+            table: self.table.clone(),
         }
     }
 }
@@ -56,6 +58,7 @@ impl<M: Model> AllowedInclude<M> {
         Self {
             name: name.into(),
             include: Arc::new(IncludedCallback(apply)),
+            table: None,
         }
     }
 
@@ -149,6 +152,7 @@ impl<M: Model> AllowedInclude<M> {
         Self {
             name: name.into(),
             include: Arc::new(include),
+            table: None,
         }
     }
 
@@ -177,6 +181,18 @@ impl<M: 'static> AllowedInclude<M> {
     /// Whether this include is the one named `name`.
     pub fn is_for_include(&self, name: &str) -> bool {
         self.name == name
+    }
+
+    /// The related table's name, for the `convert_relation_table_name_strategy` setting, which
+    /// lets `fields[<table>]` select the included relation's fields.
+    #[must_use]
+    pub fn table(mut self, table: impl Into<String>) -> Self {
+        self.table = Some(table.into());
+        self
+    }
+
+    pub(crate) fn related_table(&self) -> Option<&str> {
+        self.table.as_deref()
     }
 
     pub(crate) fn apply(&self, query: Builder<M>) -> Builder<M> {

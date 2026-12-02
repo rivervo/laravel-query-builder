@@ -3,7 +3,7 @@
 use laravel::db::{self, values};
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::Request;
-use laravel::model::{HasMany, model};
+use laravel::model::{BelongsTo, HasMany, model};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use laravel_query_builder::{
@@ -20,6 +20,7 @@ pub struct TestModel {
     pub full_name: Option<String>,
     pub salary: Option<f64>,
     pub is_visible: bool,
+    pub deleted_at: Option<Timestamp>,
     #[has_many]
     pub related_models: HasMany<RelatedModel>,
 }
@@ -30,6 +31,8 @@ pub struct RelatedModel {
     pub test_model_id: i64,
     pub name: String,
     pub full_name: Option<String>,
+    #[belongs_to]
+    pub test_model: BelongsTo<TestModel>,
 }
 
 /// GET /test-models, like the PHP package's endpoint test.

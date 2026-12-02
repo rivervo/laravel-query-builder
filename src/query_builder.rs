@@ -11,7 +11,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::error::{InvalidFieldQuery, InvalidFilterQuery, InvalidIncludeQuery, InvalidQuery, InvalidSortQuery};
-use crate::filter::{AllowedFilter, qualify};
+use crate::filter::{AllowedFilter, KeySelect, qualify};
 use crate::include::AllowedInclude;
 use crate::request::QueryBuilderRequest;
 use crate::sort::AllowedSort;
@@ -46,6 +46,7 @@ pub struct QueryBuilder<M = ()> {
     subject: Builder<M>,
     request: QueryBuilderRequest,
     table: Option<String>,
+    key: Option<(String, KeySelect<M>)>,
     select: Option<Select<M>>,
     allowed_fields: Option<Vec<String>>,
     selected_fields: Option<Vec<String>>,
@@ -85,7 +86,11 @@ impl<M: Model> QueryBuilder<M> {
 
     /// Starts from a model query with a [`QueryBuilderRequest`] you built.
     pub fn with_request(query: Builder<M>, request: QueryBuilderRequest) -> Self {
-        Self::new(query, request, Some(M::META.table.to_owned()), None)
+        let mut builder = Self::new(query, request, Some(M::META.table.to_owned()), None);
+        builder.key = Some((M::META.key.name().to_owned(), |query: Builder<M>, key: &str| {
+            query.select_column(key)
+        }));
+        builder
     }
 
     /// Allows these includes and loads the ones the request asks for, as
@@ -158,12 +163,14 @@ impl QueryBuilder<()> {
 
     /// Starts from `db::table(table)` with a [`QueryBuilderRequest`] you built.
     pub fn table_with_request(table: &str, request: QueryBuilderRequest) -> Self {
-        Self::new(
+        let mut builder = Self::new(
             laravel::db::table(table),
             request,
             Some(table.to_owned()),
             Some(|query: Builder, fields: Vec<String>| query.select(fields)),
-        )
+        );
+        builder.key = Some(("id".to_owned(), |query: Builder, key: &str| query.select([key])));
+        builder
     }
 }
 
@@ -178,6 +185,7 @@ impl<M: 'static> QueryBuilder<M> {
             subject,
             request,
             table,
+            key: None,
             select,
             allowed_fields: None,
             selected_fields: None,
@@ -225,9 +233,21 @@ impl<M: 'static> QueryBuilder<M> {
         let config = self.request.config().clone();
         for filter in &self.allowed_filters {
             if let Some(value) = requested.get(filter.name()) {
-                self.subject = filter.apply(self.subject, value, self.table.as_deref(), &config)?;
+                self.subject = filter.apply(
+                    self.subject,
+                    value,
+                    self.table.as_deref(),
+                    self.key.as_ref().map(|(key, select)| (key.as_str(), *select)),
+                    &config,
+                )?;
             } else if let Some(default) = filter.get_default() {
-                self.subject = filter.apply(self.subject, default, self.table.as_deref(), &config)?;
+                self.subject = filter.apply(
+                    self.subject,
+                    default,
+                    self.table.as_deref(),
+                    self.key.as_ref().map(|(key, select)| (key.as_str(), *select)),
+                    &config,
+                )?;
             }
         }
 
@@ -428,10 +448,82 @@ impl<M: 'static> QueryBuilder<M> {
     /// Fails when `value` can't be serialized.
     pub fn sparse<T: Serialize + ?Sized>(&self, value: &T) -> Result<Value, serde_json::Error> {
         let mut value = serde_json::to_value(value)?;
-        if let Some(fields) = &self.selected_fields {
-            keep_fields(&mut value, fields);
+        let related = self.related_fields();
+        if self.selected_fields.is_some() || related.iter().any(|(_, fields)| fields.is_some()) {
+            sparse_value(&mut value, self.selected_fields.as_deref(), &related);
         }
         Ok(value)
+    }
+
+    /// The included relations, by their key in the serialized model, with the fields the request
+    /// asks for them: `AddsFieldsToQuery::getRequestedFieldsForRelatedTable`.
+    fn related_fields(&self) -> Vec<(String, Option<Vec<String>>)> {
+        let config = self.request.config();
+        let requested = self.request.fields();
+        let mut related = Vec::new();
+        for include in self.request.includes() {
+            let name = include.split('.').next().unwrap_or_default().to_owned();
+            let Some(allowed) = self
+                .allowed_includes
+                .iter()
+                .find(|allowed| allowed.is_for_include(&name))
+            else {
+                continue;
+            };
+            let mut keys = vec![if config.convert_relation_names_to_snake_case_plural {
+                name.snake().plural()
+            } else {
+                name.clone()
+            }];
+            if let Some(table) = allowed.related_table() {
+                match config.convert_relation_table_name_strategy.as_deref() {
+                    Some("snake_case") => keys.push(table.snake()),
+                    Some("camelCase") => keys.push(table.camel()),
+                    Some("none") => keys.push(table.to_owned()),
+                    _ => {}
+                }
+            }
+            let fields = requested
+                .iter()
+                .find(|(table, _)| keys.contains(table))
+                .map(|(_, fields)| {
+                    fields
+                        .iter()
+                        .map(|field| {
+                            if config.convert_field_names_to_snake_case {
+                                field.snake()
+                            } else {
+                                field.clone()
+                            }
+                        })
+                        .collect()
+                });
+            let key = name.snake();
+            if !related.iter().any(|(existing, _)| existing == &key) {
+                related.push((key, fields));
+            }
+        }
+        related
+    }
+}
+
+/// Keeps the requested fields of each model, and of its included relations.
+fn sparse_value(value: &mut Value, fields: Option<&[String]>, related: &[(String, Option<Vec<String>>)]) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(|item| sparse_value(item, fields, related)),
+        Value::Object(map) => {
+            if let Some(fields) = fields {
+                map.retain(|key, _| {
+                    fields.iter().any(|field| field == key) || related.iter().any(|(name, _)| name == key)
+                });
+            }
+            for (name, fields) in related {
+                if let (Some(fields), Some(nested)) = (fields, map.get_mut(name)) {
+                    keep_fields(nested, fields);
+                }
+            }
+        }
+        _ => {}
     }
 }
 

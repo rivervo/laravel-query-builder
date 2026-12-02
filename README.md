@@ -16,7 +16,6 @@
 - [Errors](#errors)
 - [Testing](#testing)
 - [Differences from PHP](#differences-from-php)
-- [Not yet ported (planned for 0.2)](#not-yet-ported-planned-for-02)
 - [License](#license)
 
 ## Installation
@@ -91,6 +90,9 @@ A plain name is a partial filter: `LIKE %john%`. Several values separated by com
 | `AllowedFilter::scope("starts_between", \|query, values\| ...)` | `AllowedFilter::scope` | your scope, with the values |
 | `AllowedFilter::callback("has_posts", \|query, value, name\| ...)` | `AllowedFilter::callback` | your closure |
 | `AllowedFilter::custom("name", MyFilter)` | `AllowedFilter::custom` | your `Filter` implementation |
+| `AllowedFilter::belongs_to("author", Post::author)` | `AllowedFilter::belongsTo` | rows whose relation points at one of the keys, `filter[author]=1,2` |
+| `AllowedFilter::trashed("trashed")` | `AllowedFilter::trashed` | `with`, `only`, or (any other value) without soft deleted rows |
+| `AllowedFilter::group_or("search", [...])`, `group_and` | `AllowedFilter::groupOr`, `groupAnd` | any, or every, member filter matches the value |
 
 A scope filter gets the query and the values and returns the query:
 
@@ -112,6 +114,14 @@ AllowedFilter::exact("name")
     .default("john")              // used when the request doesn't send the filter
     .nullable(true)               // `filter[name]=` matches NULL
 ```
+
+A group applies its member filters to the same value, so one search box can look in several columns:
+
+```rust
+AllowedFilter::group_or("search", [AllowedFilter::partial("name"), AllowedFilter::partial("email")])
+```
+
+`trashed` reads the `deleted_at` column (set another with `internal_name`), because Laravel Rust has no soft-delete scope: rows aren't hidden until the filter is applied.
 
 `true` and `false` values are converted to booleans, as in PHP. Set `filter_value_splitting_enabled` to `false` in the configuration to never split values.
 
@@ -175,6 +185,12 @@ A field without a table belongs to the queried table. A request for a field you 
 
 A table query (`for_table`) selects only the requested columns. A model query always loads whole models, because a Rust model needs all of its fields. So `allowed_fields` only checks the request, and `sparse` keeps just the requested fields in the JSON you return. See [Differences from PHP](#differences-from-php).
 
+Included relations keep their own fields too, named as PHP names them: `include=relatedModels&fields[related_models]=id,name` (the relation in snake case and plural). Allow them qualified, as `related_models.name`. With `convert_relation_table_name_strategy`, give the include its table and the request may use the table's name instead:
+
+```rust
+AllowedInclude::relationship("author", Post::author).table("users")
+```
+
 ## Pagination
 
 Paginate the query as usual, and call `with_query_string` so the filters and sorts stay in the pagination links, as PHP's `->appends(request()->query())` does:
@@ -211,6 +227,8 @@ Application::configure()
 | `disable_invalid_filter_query_exception` | `false` | ignore unknown filters instead of failing |
 | `disable_invalid_sort_query_exception` | `false` | ignore unknown sorts instead of failing |
 | `disable_invalid_include_query_exception` | `false` | ignore unknown includes instead of failing |
+| `convert_relation_names_to_snake_case_plural` | `true` | `include=relatedModel` reads `fields[related_models]` |
+| `convert_relation_table_name_strategy` | `None` | also read `fields[<table>]`: `snake_case`, `camelCase` or `none` |
 | `convert_field_names_to_snake_case` | `false` | `fields=firstName` selects `first_name` |
 
 ## Errors
@@ -241,13 +259,9 @@ cargo test --all-features
 - **Sparse fieldsets on models:** a model query loads whole models and `sparse` trims the serialized output, as described in [Selecting fields](#selecting-fields). A table query selects the columns, as PHP does.
 - **Includes take the relationship accessor** (`User::posts`) next to the name, since Rust can't look a relationship up from a string.
 - **Scope filters take a closure** instead of naming a model scope method by string.
-
-## Not yet ported (planned for 0.2)
-
-- **`AllowedFilter::belongsTo`** and **`AllowedFilter::trashed`**. Laravel Rust 0.1 has a `soft_deletes()` column but no soft-delete scope for `trashed` to use.
-- **Filter groups** (`AllowedFilter::groupOr` and `groupAnd`).
-- **Appends** (`allowedAppends`, `InvalidAppendQuery`). The `append` parameter is parsed and available from `QueryBuilderRequest::appends()`, but Laravel Rust models have no accessors to append.
-- **Selecting fields of included relationships**, and the `convert_relation_names_to_snake_case_plural` and `convert_relation_table_name_strategy` settings that go with it.
+- **`belongs_to` takes the relation accessor** and filters one level; for a nested relation such as `post.author`, use a callback filter with `has_where`.
+- **The fields of included relations are kept by `sparse`** in the JSON, as model queries load whole models; PHP selects only those columns.
+- **Appends:** spatie/laravel-query-builder 7.3.9 has no `allowedAppends` any more; the `append` parameter is still parsed and available from `QueryBuilderRequest::appends()`, as in PHP.
 
 ## License
 

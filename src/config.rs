@@ -108,6 +108,15 @@ pub struct QueryBuilderConfig {
     #[section(default = false)]
     pub disable_invalid_include_query_exception: bool,
 
+    /// Find the fields of an included relation under its name in snake case and plural, so
+    /// `include=relatedModel` reads `fields[related_models]`.
+    /// `query-builder.convert_relation_names_to_snake_case_plural`.
+    #[section(default = true)]
+    pub convert_relation_names_to_snake_case_plural: bool,
+    /// Also find them under the related table's name, given with
+    /// [`AllowedInclude::table`](crate::AllowedInclude::table), as `snake_case`, `camelCase`, or
+    /// `none` (as it is). `query-builder.convert_relation_table_name_strategy`.
+    pub convert_relation_table_name_strategy: Option<String>,
     /// Convert requested field names to snake case, so `fields=firstName` selects `first_name`.
     /// `query-builder.convert_field_names_to_snake_case`.
     #[section(default = false)]

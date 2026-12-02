@@ -152,7 +152,15 @@ enum Kind<M> {
     EndsWith,
     Operator(FilterOperator, Boolean),
     Custom(Arc<dyn Filter<M>>),
+    Trashed(String),
+    BelongsTo(BelongsToFn<M>),
+    Group(Boolean, Vec<AllowedFilter<M>>),
 }
+
+/// Selects a query's key column as a subquery, for filter groups.
+pub(crate) type KeySelect<M> = fn(Builder<M>, &str) -> Builder;
+
+type BelongsToFn<M> = Arc<dyn Fn(Builder<M>, Vec<Expr>) -> Builder<M> + Send + Sync>;
 
 impl<M> Clone for Kind<M> {
     fn clone(&self) -> Self {
@@ -163,6 +171,9 @@ impl<M> Clone for Kind<M> {
             Self::EndsWith => Self::EndsWith,
             Self::Operator(operator, boolean) => Self::Operator(*operator, *boolean),
             Self::Custom(filter) => Self::Custom(Arc::clone(filter)),
+            Self::Trashed(column) => Self::Trashed(column.clone()),
+            Self::BelongsTo(filter) => Self::BelongsTo(Arc::clone(filter)),
+            Self::Group(boolean, members) => Self::Group(*boolean, members.clone()),
         }
     }
 }
@@ -292,6 +303,54 @@ impl<M: 'static> AllowedFilter<M> {
         Self::new(name, Kind::Custom(Arc::new(CallbackFilter(callback))))
     }
 
+    /// Filters soft deleted rows by their `deleted_at` column: `AllowedFilter::trashed()`, named
+    /// `trashed` by PHP's default. `?filter[trashed]=with` keeps every row, `only` keeps the
+    /// deleted ones, and any other value the rest, as PHP's `withTrashed`, `onlyTrashed` and
+    /// `withoutTrashed`. Laravel Rust has no soft-delete scope, so the filter reads the column;
+    /// set another one with [`internal_name`](Self::internal_name).
+    pub fn trashed(name: impl Into<String>) -> Self {
+        let mut filter = Self::new(name, Kind::Trashed(String::new()));
+        "deleted_at".clone_into(&mut filter.internal_name);
+        filter
+    }
+
+    /// Keeps the rows whose `relation` points at one of the requested keys:
+    /// `AllowedFilter::belongsTo('author')`, as `?filter[author]=1,2`.
+    ///
+    /// ```ignore
+    /// AllowedFilter::belongs_to("author", Post::author)
+    /// ```
+    pub fn belongs_to<R>(name: impl Into<String>, relation: R) -> Self
+    where
+        M: laravel::model::Model,
+        R: laravel::model::IntoHas<M> + Copy + Send + Sync + 'static,
+        R::Related: laravel::model::Model,
+    {
+        let related = <R::Related as laravel::model::Model>::META;
+        let key = format!("{}.{}", related.table, related.key.name());
+        Self::new(
+            name,
+            Kind::BelongsTo(Arc::new(move |query: Builder<M>, keys: Vec<Expr>| {
+                query.has_where(relation, col(&key).is_in(keys))
+            })),
+        )
+    }
+
+    /// Matches when any of `members` matches the value: `AllowedFilter::groupOr()`, as
+    /// `?filter[search]=john` over several columns.
+    ///
+    /// ```ignore
+    /// AllowedFilter::group_or("search", [AllowedFilter::partial("name"), AllowedFilter::partial("email")])
+    /// ```
+    pub fn group_or(name: impl Into<String>, members: impl IntoIterator<Item = Self>) -> Self {
+        Self::new(name, Kind::Group(Boolean::Or, members.into_iter().collect()))
+    }
+
+    /// Matches when every one of `members` matches the value: `AllowedFilter::groupAnd()`.
+    pub fn group_and(name: impl Into<String>, members: impl IntoIterator<Item = Self>) -> Self {
+        Self::new(name, Kind::Group(Boolean::And, members.into_iter().collect()))
+    }
+
     /// Uses a [`Filter`] of your own.
     pub fn custom(name: impl Into<String>, filter: impl Filter<M>) -> Self {
         Self::new(name, Kind::Custom(Arc::new(filter)))
@@ -398,6 +457,7 @@ impl<M: 'static> AllowedFilter<M> {
         query: Builder<M>,
         value: &Value,
         table: Option<&str>,
+        key: Option<(&str, KeySelect<M>)>,
         config: &QueryBuilderConfig,
     ) -> Result<Builder<M>, InvalidQuery> {
         let value = self.split(value, config);
@@ -423,6 +483,43 @@ impl<M: 'static> AllowedFilter<M> {
                 Ok(query.filter(condition))
             }
             Kind::Custom(filter) => filter.apply(query, &value, property),
+            Kind::Trashed(_) => {
+                let column = col(qualify(property, table));
+                Ok(match value.as_str() {
+                    Some("with") => query,
+                    Some("only") => query.filter(column.is_not_null()),
+                    _ => query.filter(column.is_null()),
+                })
+            }
+            Kind::BelongsTo(filter) => {
+                let keys = items(&value)
+                    .map_or_else(|| vec![value.clone()], |items| items.into_iter().cloned().collect())
+                    .into_iter()
+                    .filter(is_scalar)
+                    .map(|item| self.bind(&item))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if keys.is_empty() {
+                    return Ok(query);
+                }
+                Ok(filter(query, keys))
+            }
+            Kind::Group(boolean, members) => {
+                // Each member filters a copy of the query, whose keys the group matches, as
+                // PHP's nested `where (... or ...)`.
+                let Some((key_name, select)) = key else {
+                    return Ok(query);
+                };
+                let key = qualify(key_name, table);
+                let mut conditions = Vec::new();
+                for member in members {
+                    let subquery = member.apply(query.clone(), &value, table, Some((key_name, select)), config)?;
+                    conditions.push(col(&key).is_in(select(subquery, &key)));
+                }
+                Ok(query.filter(match boolean {
+                    Boolean::And => laravel::db::all(conditions),
+                    Boolean::Or => laravel::db::any(conditions),
+                }))
+            }
         }
     }
 
