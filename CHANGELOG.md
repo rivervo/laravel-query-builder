@@ -4,6 +4,10 @@ All notable changes to this package are documented here. The format follows [Kee
 
 ## Unreleased
 
+## 0.3.0 — 2026-12-04
+
+- Requires laravel-rust 0.2. Its `laravel::db::migrations!` macro is now declared at module level (`laravel::db::migrations!(fn migrations = "...");`), so applications on laravel-rust 0.1 stay on the previous release.
+
 ## 0.2.1 — 2026-12-02
 
 - Fixed: `QueryBuilder::for_query`, `QueryBuilder::for_table` and `QueryBuilderRequest::from_request` ignored the query string, so on a real `GET /posts?filter[name]=x&sort=-id` nothing was filtered, sorted or included, and parameters that aren't allowed weren't rejected with a `400`. They now read the query string with the body input on top, as PHP's `$request->input()` does.

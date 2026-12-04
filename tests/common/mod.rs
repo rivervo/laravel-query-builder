@@ -51,6 +51,8 @@ async fn index(request: Request) -> laravel::Result<Json<Value>> {
     Ok(Json(query.sparse(&models)?))
 }
 
+laravel::db::migrations!(fn migrations = "tests/database/migrations");
+
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
@@ -63,7 +65,7 @@ pub fn configure() -> ApplicationBuilder {
                 route.get("/test-models", index);
             });
         })
-        .with_migrations(laravel::db::migrations!("tests/database/migrations"))
+        .with_migrations(migrations())
         .refresh_database()
 }
 
