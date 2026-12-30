@@ -4,6 +4,12 @@ All notable changes to this package are documented here. The format follows [Kee
 
 ## Unreleased
 
+## 0.7.0 — 2026-12-30
+
+- Requires laravel-rust 0.7 (no code changes). Applications on laravel-rust 0.5 stay on the previous release. This release covers both laravel-rust 0.6 and 0.7.
+- With `convert_relation_names_to_snake_case_plural`, the related key of sparse fieldsets uses laravel-rust 0.6's new English plural rules, which follow PHP Laravel's `Str::plural` more closely (for example `medium` -> `media`, `feedback` -> `feedback`).
+- Cargo.lock updated to the latest compatible dependencies.
+
 ## 0.6.0 — 2026-12-24
 
 - Requires laravel-rust 0.5 (no code changes). Applications on laravel-rust 0.4 stay on the previous release.
